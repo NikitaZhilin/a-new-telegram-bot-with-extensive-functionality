@@ -249,6 +249,14 @@ MEDICATION_WORDS = re.compile(
 
 PAST_TIME_TEXT = "⏳ Это время уже прошло. Выберите другое время или другую дату."
 
+# Shown at the "Выберите время" step: typing the time works as well as the buttons.
+TIME_INPUT_HINT = "⌨️ Например: 19:05, 10, вечером."
+
+
+def _time_prompt(title: str) -> str:
+    """«Выберите время» step that also accepts a typed time."""
+    return f"{title}\n\nНапишите время или выберите кнопку ниже.\n{TIME_INPUT_HINT}"
+
 
 def _is_in_past(remind_at_utc: datetime) -> bool:
     """A reminder in the past would be sent the same minute without warning."""
@@ -714,7 +722,7 @@ async def _apply_reminder_text(update: Update, context: ContextTypes.DEFAULT_TYP
                 await _show_reminder_message(
                     update,
                     context,
-                    f"Текст: {rest[:100]}\n📅 {value.strftime('%d.%m.%Y')}\n\nВо сколько напомнить?",
+                    _time_prompt(f"Текст: {rest[:100]}\n🗓 {value.strftime('%d.%m.%Y')}"),
                     get_reminder_time_keyboard(),
                 )
                 return ReminderStates.WAIT_TIME
@@ -740,7 +748,7 @@ async def reminder_date_today(update: Update, context: ContextTypes.DEFAULT_TYPE
     context.user_data["selected_date"] = now.date().isoformat()
     
     await query.edit_message_text(
-        "📅 Сегодня\n\nВыберите время:",
+        _time_prompt("📅 Сегодня"),
         reply_markup=get_reminder_time_keyboard(),
     )
     
@@ -756,7 +764,7 @@ async def reminder_date_tomorrow(update: Update, context: ContextTypes.DEFAULT_T
     context.user_data["selected_date"] = tomorrow.isoformat()
     
     await query.edit_message_text(
-        "📅 Завтра\n\nВыберите время:",
+        _time_prompt("📅 Завтра"),
         reply_markup=get_reminder_time_keyboard(),
     )
     
@@ -772,7 +780,7 @@ async def reminder_date_after_tomorrow(update: Update, context: ContextTypes.DEF
     context.user_data["selected_date"] = selected_date.isoformat()
 
     await query.edit_message_text(
-        "📅 Послезавтра\n\nВыберите время:",
+        _time_prompt("📅 Послезавтра"),
         reply_markup=get_reminder_time_keyboard(),
     )
 
@@ -788,7 +796,7 @@ async def reminder_date_next_week(update: Update, context: ContextTypes.DEFAULT_
     context.user_data["selected_date"] = selected_date.isoformat()
 
     await query.edit_message_text(
-        "📆 Через неделю\n\nВыберите время:",
+        _time_prompt("📆 Через неделю"),
         reply_markup=get_reminder_time_keyboard(),
     )
 
@@ -843,8 +851,7 @@ async def reminder_save_custom_date(update: Update, context: ContextTypes.DEFAUL
         await _show_reminder_message(
             update,
             context,
-            f"📅 Выбрано: {selected_date.strftime('%d.%m.%Y')}\n\n"
-            "Теперь выберите время:",
+            _time_prompt(f"📅 Выбрано: {selected_date.strftime('%d.%m.%Y')}"),
             get_reminder_time_keyboard(),
         )
 
@@ -936,10 +943,21 @@ async def reminder_time_custom(update: Update, context: ContextTypes.DEFAULT_TYP
     return ReminderStates.WAIT_TIME_CUSTOM
 
 
-async def reminder_save_custom_time(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
-    """Save custom time."""
+async def _apply_time_input(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE,
+    retry_state: int,
+) -> int:
+    """Turn a typed time or phrase into remind_at_utc and save the reminder.
+
+    Used both by «✍️ Ввести время/фразу» and by typing the time right at the
+    buttons step. On a bad input the wizard stays at `retry_state`; before,
+    the message fell through to the free-text handler, which answered
+    «Что сделать с этим текстом?» and started the whole flow over — the time
+    was asked again and again.
+    """
     time_str = update.message.text.strip()
-    
+
     try:
         try:
             remind_at = _parse_flexible_datetime(time_str, context)
@@ -953,7 +971,7 @@ async def reminder_save_custom_time(update: Update, context: ContextTypes.DEFAUL
         remind_at = _roll_forward_if_needed(remind_at, context)
         if _is_in_past(remind_at):
             await update.message.reply_text(PAST_TIME_TEXT, reply_markup=get_cancel_keyboard())
-            return ReminderStates.WAIT_TIME_CUSTOM
+            return retry_state
         context.user_data["remind_at_utc"] = remind_at.isoformat()
         await _delete_user_message(update)
         return await _show_notification_plan_step(update, context)
@@ -962,7 +980,17 @@ async def reminder_save_custom_time(update: Update, context: ContextTypes.DEFAUL
             "❌ Не понял время. Попробуйте так: 10, 10:30, 15,00, вечером, завтра 10, через 2 часа",
             reply_markup=get_cancel_keyboard(),
         )
-        return ReminderStates.WAIT_TIME_CUSTOM
+        return retry_state
+
+
+async def reminder_save_custom_time(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    """Save custom time («✍️ Ввести время/фразу»)."""
+    return await _apply_time_input(update, context, ReminderStates.WAIT_TIME_CUSTOM)
+
+
+async def reminder_save_time_from_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    """Time typed right at the «Выберите время» step, without the extra button."""
+    return await _apply_time_input(update, context, ReminderStates.WAIT_TIME)
 
 
 def _build_confirmation_text(
@@ -1253,7 +1281,7 @@ async def reminder_change_time(update: Update, context: ContextTypes.DEFAULT_TYP
     await query.answer()
 
     await query.edit_message_text(
-        "Выберите новое время:",
+        _time_prompt("🕒 Выберите новое время"),
         reply_markup=get_reminder_time_keyboard(),
     )
 
@@ -1741,6 +1769,7 @@ reminder_create_conv = ConversationHandler(
             CallbackQueryHandler(reminder_time_back, pattern="^rem_time_back$"),
             CallbackQueryHandler(reminder_time_custom, pattern="^rem_time_custom$"),
             CallbackQueryHandler(reminder_time_preset, pattern="^rem_time_"),
+            MessageHandler(TEXT_INPUT, reminder_save_time_from_text),
         ],
         ReminderStates.WAIT_TIME_CUSTOM: [
             CallbackQueryHandler(reminder_time_back, pattern="^rem_time_back$"),
